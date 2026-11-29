@@ -1,0 +1,342 @@
+From 4f9385379114181c91a61181b6b968d577ce2e00 Mon Sep 17 00:00:00 2001
+From: Daniel Grace <ayobamideledanielojo@gmail.com>
+Date: Sun, 29 Nov 2026 12:07:12 +0100
+Subject: [PATCH] a11y: guard Cocoa accessibility elements against invalid
+ indices
+
+An element can be created for a table cell whose interface is being
+destroyed, or whose table model is being reset. In that state
+QAccessibleTableCell::rowIndex() and columnIndex() return -1, and the
+values were used as NSUInteger subscripts into the table's rows and
+columns arrays, producing:
+
+  *** -[__NSArrayM objectAtIndexedSubscript:]:
+      index 18446744073709551615 beyond bounds [0 .. 55]
+
+Do not create an element for an interface that is already being
+destroyed. When creating a cell element, only wire it into its row and
+column if both indices are valid and within the table's current
+dimensions, and null-check the table and its element.
+
+Harden the related parent, frame, and text-range lookups as well:
+accessibility clients can request ranges outside the text, and
+offsetAtPoint() returns -1 for a point that is not on a character.
+Convert those to empty or clamped ranges instead of huge NSUInteger
+values.
+
+Pick-to: 6.8
+Change-Id: I154c076cd749a5a5710531c28f91da3b5d7769ce
+---
+ .../platforms/cocoa/qcocoaaccessibility.mm    |   7 +
+ .../cocoa/qcocoaaccessibilityelement.mm       | 183 ++++++++++++------
+ 2 files changed, 131 insertions(+), 59 deletions(-)
+
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibility.mm b/src/plugins/platforms/cocoa/qcocoaaccessibility.mm
+index 033e2ae5..04f09fee 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibility.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibility.mm
+@@ -30,6 +30,13 @@
+ {
+     if (!isActive() || !event->accessibleInterface() || !event->accessibleInterface()->isValid())
+         return;
++    // There is nothing to notify for a destroyed interface: the element is
++    // removed from the cache right after this event has been delivered. Creating
++    // one here would build accessibility elements for an interface that is
++    // already being torn down, which can crash for table cells whose row and
++    // column indices are no longer valid.
++    if (event->type() == QAccessible::ObjectDestroyed)
++        return;
+     QMacAccessibilityElement *element = [QMacAccessibilityElement elementWithId: event->uniqueId()];
+     if (!element) {
+         qWarning("QCocoaAccessibility::notifyAccessibilityUpdate: invalid element");
+diff --git a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+index 5789d85e..f101e7b6 100644
+--- a/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
++++ b/src/plugins/platforms/cocoa/qcocoaaccessibilityelement.mm
+@@ -84,6 +84,21 @@ static void convertLineOffset(QAccessibleTextInterface *text, int *line, int *of
+         *end = curEnd;
+ }
+ 
++// Accessibility clients may ask for ranges that are outside of the text, and
++// offsetAtPoint() reports -1 for a point that is not on a character. NSRange
++// stores unsigned values, so a negative offset would turn into a huge index
++// that later crashes when it is converted back to an int or used to index the
++// text. Clamp such ranges to the text before using them.
++static NSRange clampedTextRange(NSRange range, int characterCount)
++{
++    if (range.location == NSNotFound)
++        return NSMakeRange(0, 0);
++    const NSUInteger count = NSUInteger(qMax(0, characterCount));
++    if (range.location > count)
++        return NSMakeRange(count, 0);
++    return NSMakeRange(range.location, qMin(range.length, count - range.location));
++}
++
+ @implementation QMacAccessibilityElement {
+     QAccessible::Id axid;
+     int m_rowIndex;
+@@ -131,45 +146,59 @@ - (instancetype)initWithId:(QAccessible::Id)anId role:(NSAccessibilityRole)role
+                     m_rowIndex = cell->rowIndex();
+                     m_columnIndex = cell->columnIndex();
+                     QAccessibleInterface *table = cell->table();
+-                    Q_ASSERT(table);
+-                    QAccessibleTableInterface *tableInterface = table->tableInterface();
+-                    if (tableInterface) {
+-                        auto *tableElement = [QMacAccessibilityElement elementWithInterface:table];
+-                        Q_ASSERT(tableElement);
+-                        if (!tableElement->rows
+-                         || int(tableElement->rows.count) <= m_rowIndex
+-                         || int(tableElement->rows.count) != tableInterface->rowCount()) {
+-                            qCWarning(lcAccessibilityTable)
+-                                       << "Cell requested for row" << m_rowIndex << "is out of"
+-                                       << "bounds for table with" << (tableElement->rows ?
+-                                            tableElement->rows.count : tableInterface->rowCount())
+-                                       << "rows! Resizing table model.";
+-                            [tableElement updateTableModel];
+-                        }
+-
+-                        Q_ASSERT(tableElement->rows);
+-                        Q_ASSERT(int(tableElement->rows.count) > m_rowIndex);
+-
+-                        auto *rowElement = tableElement->rows[m_rowIndex];
+-                        if (!rowElement->columns || int(rowElement->columns.count) != tableInterface->columnCount()) {
+-                            if (rowElement->columns) {
++                    QAccessibleTableInterface *tableInterface =
++                            table ? table->tableInterface() : nullptr;
++                    // A cell whose interface is being destroyed, or whose table
++                    // model is being reset, can report an invalid row or column.
++                    // The indices are used as NSUInteger subscripts below, so a
++                    // negative value would throw an NSRangeException. Leave such
++                    // an element unwired.
++                    if (tableInterface && m_rowIndex >= 0 && m_columnIndex >= 0) {
++                        if (auto *tableElement =
++                                [QMacAccessibilityElement elementWithInterface:table]) {
++                            if (!tableElement->rows
++                             || int(tableElement->rows.count) <= m_rowIndex
++                             || int(tableElement->rows.count) != tableInterface->rowCount()) {
+                                 qCWarning(lcAccessibilityTable)
+-                                        << "Table representation column count is out of sync:"
+-                                        << rowElement->columns.count << "!=" << tableInterface->columnCount();
+-                                [rowElement->columns autorelease];
+-                                rowElement->columns = nil;
++                                           << "Cell requested for row" << m_rowIndex << "is out of"
++                                           << "bounds for table with" << (tableElement->rows ?
++                                                tableElement->rows.count : tableInterface->rowCount())
++                                           << "rows! Resizing table model.";
++                                [tableElement updateTableModel];
+                             }
+-                            rowElement->columns = [rowElement populateTableRow:tableInterface->columnCount()];
+-                            [rowElement->columns retain];
+-                        }
+ 
+-                        qCDebug(lcAccessibilityTable) << "Creating cell representation for"
+-                                                      << m_rowIndex << m_columnIndex
+-                                                      << "in table with"
+-                                                      << tableElement->rows.count << "rows and"
+-                                                      << rowElement->columns.count << "columns";
+-
+-                        rowElement->columns[m_columnIndex] = self;
++                            if (tableElement->rows
++                                && int(tableElement->rows.count) > m_rowIndex) {
++                                auto *rowElement = tableElement->rows[m_rowIndex];
++                                if (!rowElement->columns
++                                    || int(rowElement->columns.count)
++                                            != tableInterface->columnCount()) {
++                                    if (rowElement->columns) {
++                                        qCWarning(lcAccessibilityTable)
++                                                << "Table representation column count is out of sync:"
++                                                << rowElement->columns.count << "!="
++                                                << tableInterface->columnCount();
++                                        [rowElement->columns autorelease];
++                                        rowElement->columns = nil;
++                                    }
++                                    rowElement->columns =
++                                            [rowElement populateTableRow:tableInterface->columnCount()];
++                                    [rowElement->columns retain];
++                                }
++
++                                if (rowElement->columns
++                                    && int(rowElement->columns.count) > m_columnIndex) {
++                                    qCDebug(lcAccessibilityTable)
++                                            << "Creating cell representation for"
++                                            << m_rowIndex << m_columnIndex
++                                            << "in table with" << tableElement->rows.count
++                                            << "rows and" << rowElement->columns.count
++                                            << "columns";
++
++                                    rowElement->columns[m_columnIndex] = self;
++                                }
++                            }
++                        }
+                     }
+                 }
+             }
+@@ -357,7 +386,8 @@ - (QAccessibleInterface *)qtInterface
+     if (synthesizedRole == NSAccessibilityCellRole) {
+         // get the cell interface - there must be a valid one
+         QAccessibleTableInterface *table = iface->tableInterface();
+-        Q_ASSERT(table);
++        if (!table || m_rowIndex < 0 || m_columnIndex < 0)
++            return nullptr;
+         QAccessibleInterface *cell = table->cellAt(m_rowIndex, m_columnIndex);
+         if (!cell)
+             return nullptr;
+@@ -487,6 +517,10 @@ - (NSArray *) accessibilityChildren {
+             // children of row are cell/any items
+             Q_ASSERT(m_rowIndex >= 0);
+             Q_ASSERT(rows == nil);
++            // A row that no longer exists must not populate cells with a
++            // negative row index.
++            if (m_rowIndex < 0)
++                return nil;
+             const unsigned int numColumns = table->columnCount();
+             if (!columns || columns.count != numColumns) {
+                 if (columns) {
+@@ -617,7 +651,8 @@ - (id)accessibilityParent {
+                 rowIndex = cell->rowIndex();
+             else if (m_rowIndex >= 0 && m_columnIndex >= 0)
+                 rowIndex = m_rowIndex;
+-            if (!tableElement->rows || rowIndex < 0 || rowIndex >= int(tableElement->rows.count))
++            if (!tableElement || !tableElement->rows || rowIndex < 0
++                || rowIndex >= int(tableElement->rows.count))
+                 return nil;
+             QMacAccessibilityElement *rowElement = tableElement->rows[rowIndex];
+             return NSAccessibilityUnignoredAncestor(rowElement);
+@@ -660,8 +695,8 @@ - (NSRect)accessibilityFrame {
+             int &row = isRow ? cellPos.ry() : cellPos.rx();
+             int &col = isRow ? cellPos.rx() : cellPos.ry();
+ 
+-            NSUInteger trackIndex = self.accessibilityIndex;
+-            if (trackIndex != NSNotFound) {
++            const NSInteger trackIndex = self.accessibilityIndex;
++            if (trackIndex >= 0) {
+                 row = int(trackIndex);
+                 if (QAccessibleInterface *firstCell = table->cellAt(cellPos.y(), cellPos.x())) {
+                     rect = firstCell->rect();
+@@ -756,7 +791,17 @@ - (NSString *) accessibilitySelectedText {
+         if (QAccessibleTextInterface *text = iface->textInterface()) {
+             int start = 0;
+             int end = 0;
+-            text->selection(0, &start, &end);
++            if (text->selectionCount() > 0) {
++                text->selection(0, &start, &end);
++            } else {
++                start = text->cursorPosition();
++                end = start;
++            }
++            const int count = text->characterCount();
++            start = qBound(0, start, count);
++            end = qBound(0, end, count);
++            if (end < start)
++                end = start;
+             return text->text(start, end).toNSString();
+         }
+     }
+@@ -776,7 +821,12 @@ - (NSRange) accessibilitySelectedTextRange {
+             start = text->cursorPosition();
+             end = start;
+         }
+-        return NSMakeRange(quint32(start), quint32(end - start));
++        const int count = text->characterCount();
++        start = qBound(0, start, count);
++        end = qBound(0, end, count);
++        if (end < start)
++            end = start;
++        return NSMakeRange(NSUInteger(start), NSUInteger(end - start));
+     }
+     return NSMakeRange(0, 0);
+ }
+@@ -892,9 +942,9 @@ - (id)accessibilityAttributeValue:(NSString *)attribute forParameter:(id)paramet
+         return nil;
+ 
+     if ([attribute isEqualToString: NSAccessibilityStringForRangeParameterizedAttribute]) {
+-        NSRange range = [parameter rangeValue];
+-        QString text = iface->textInterface()->text(range.location, range.location + range.length);
+-        return text.toNSString();
++        QAccessibleTextInterface *text = iface->textInterface();
++        const NSRange range = clampedTextRange([parameter rangeValue], text->characterCount());
++        return text->text(int(range.location), int(range.location + range.length)).toNSString();
+     }
+     if ([attribute isEqualToString: NSAccessibilityLineForIndexParameterizedAttribute]) {
+         int index = [parameter intValue];
+@@ -915,17 +965,20 @@ - (id)accessibilityAttributeValue:(NSString *)attribute forParameter:(id)paramet
+         NSUInteger startOffset = 0;
+         NSUInteger endOffset = 0;
+         convertLineOffset(iface->textInterface(), &line, &lineOffset, &startOffset, &endOffset);
++        if (endOffset < startOffset)
++            endOffset = startOffset;
+         return [NSValue valueWithRange:NSMakeRange(startOffset, endOffset - startOffset)];
+     }
+     if ([attribute isEqualToString: NSAccessibilityBoundsForRangeParameterizedAttribute]) {
+-        NSRange range = [parameter rangeValue];
+-        QRect firstRect = iface->textInterface()->characterRect(range.location);
++        QAccessibleTextInterface *text = iface->textInterface();
++        const NSRange range = clampedTextRange([parameter rangeValue], text->characterCount());
++        QRect firstRect = text->characterRect(int(range.location));
+         QRectF rect;
+         if (range.length > 0) {
+             NSUInteger position = range.location + range.length - 1;
+-            if (position > range.location && iface->textInterface()->text(position, position + 1) == "\n"_L1)
++            if (position > range.location && text->text(int(position), int(position + 1)) == "\n"_L1)
+                 --position;
+-            QRect lastRect = iface->textInterface()->characterRect(position);
++            QRect lastRect = text->characterRect(int(position));
+             rect = firstRect.united(lastRect);
+         } else {
+             rect = firstRect;
+@@ -934,18 +987,30 @@ - (id)accessibilityAttributeValue:(NSString *)attribute forParameter:(id)paramet
+         return [NSValue valueWithRect:QCocoaScreen::mapToNative(rect)];
+     }
+     if ([attribute isEqualToString: NSAccessibilityAttributedStringForRangeParameterizedAttribute]) {
+-        NSRange range = [parameter rangeValue];
+-        QString text = iface->textInterface()->text(range.location, range.location + range.length);
+-        return [[NSAttributedString alloc] initWithString:text.toNSString()];
++        QAccessibleTextInterface *text = iface->textInterface();
++        const NSRange range = clampedTextRange([parameter rangeValue], text->characterCount());
++        QString string = text->text(int(range.location), int(range.location + range.length));
++        return [[NSAttributedString alloc] initWithString:string.toNSString()];
+     } else if ([attribute isEqualToString: NSAccessibilityRangeForPositionParameterizedAttribute]) {
+         QPoint point = QCocoaScreen::mapFromNative([parameter pointValue]).toPoint();
+-        int offset = iface->textInterface()->offsetAtPoint(point);
+-        return [NSValue valueWithRange:NSMakeRange(static_cast<NSUInteger>(offset), 1)];
++        QAccessibleTextInterface *text = iface->textInterface();
++        const int offset = text->offsetAtPoint(point);
++        const int count = text->characterCount();
++        // offsetAtPoint() returns -1 if the point is not on a character.
++        if (offset < 0 || offset > count)
++            return nil;
++        return [NSValue valueWithRange:NSMakeRange(NSUInteger(offset), offset < count ? 1 : 0)];
+     } else if ([attribute isEqualToString: NSAccessibilityStyleRangeForIndexParameterizedAttribute]) {
+         int start = 0;
+         int end = 0;
+-        iface->textInterface()->attributes([parameter intValue], &start, &end);
+-        return [NSValue valueWithRange:NSMakeRange(static_cast<NSUInteger>(start), static_cast<NSUInteger>(end - start))];
++        QAccessibleTextInterface *text = iface->textInterface();
++        text->attributes([parameter intValue], &start, &end);
++        if (start < 0 || end < start)
++            return nil;
++        const int count = text->characterCount();
++        start = qMin(start, count);
++        end = qMin(end, count);
++        return [NSValue valueWithRange:NSMakeRange(NSUInteger(start), NSUInteger(end - start))];
+     }
+     return nil;
+ }
+@@ -986,11 +1051,11 @@ - (void)accessibilitySetValue:(id)value forAttribute:(NSString *)attribute {
+         }
+     } else if ([attribute isEqualToString:NSAccessibilitySelectedTextRangeAttribute]) {
+         if (QAccessibleTextInterface *text = iface->textInterface()) {
+-            NSRange range = [value rangeValue];
++            const NSRange range = clampedTextRange([value rangeValue], text->characterCount());
+             if (range.length > 0)
+-                text->setSelection(0, range.location, range.location + range.length);
++                text->setSelection(0, int(range.location), int(range.location + range.length));
+             else
+-                text->setCursorPosition(range.location);
++                text->setCursorPosition(int(range.location));
+         }
+     }
+ }
+-- 
+2.54.0 (Apple Git-157)
+
