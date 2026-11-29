@@ -47,6 +47,31 @@ Branches in the fork:
 - dev based: <https://github.com/DrDanielGrace/qtbase/tree/a11y-modelchange-reentrancy>
 - 6.12 based: <https://github.com/DrDanielGrace/qtbase/tree/a11y-modelchange-reentrancy-6.12>
 
+## 3. Cocoa accessibility cell-index crash
+
+A third defect was found in the macOS accessibility bridge. While a cell
+interface is being destroyed, or while its table model is reset,
+`QAccessibleTableCell::rowIndex()`/`columnIndex()` return `-1`. The Cocoa
+element used those values as `NSUInteger` subscripts:
+
+```text
+*** -[__NSArrayM objectAtIndexedSubscript:]:
+    index 18446744073709551615 beyond bounds [0 .. 55]
+```
+
+The fix skips element creation for `ObjectDestroyed` events, validates the
+table and both cell indices before wiring the element, and null-checks the
+related parent lookups. Text-range attributes are clamped as well, because
+`offsetAtPoint()` legitimately returns `-1`.
+
+See `COCOA-CRASH.md` and
+`patches/qt-6.12-cocoa-cell-indices.patch`.
+
+Branches in the fork:
+
+- dev based: <https://github.com/DrDanielGrace/qtbase/tree/a11y-cocoa-cell-guard>
+- 6.12 based: <https://github.com/DrDanielGrace/qtbase/tree/a11y-cocoa-cell-guard-6.12>
+
 ## Why there is no pull request against qt/qtbase
 
 `qt/qtbase` on GitHub is a mirror. Its GitHub metadata has `has_issues=false`,
@@ -67,17 +92,32 @@ cmake --build build -j
 ./build/itemview_reentry reset
 ./build/itemview_reentry destroy
 ./build/treeview_reentry
+./build/table_reentrant_cache
+./build/cocoa_cell_destroy table
+./build/cocoa_cell_destroy tree
 ```
 
 `treeview_reentry` exercises `QAccessibleTable::modelChange()` with a real
 `QTreeView`, a fictional model, and a re-entrant accessibility update handler.
+
+`table_reentrant_cache` is the deterministic regression test for the same
+path: it re-enters `QAccessibleTable::child()` from the update handler during a
+synthetic `ModelReset` and caches surviving cells. On the pre-fix QtWidgets it
+crashes (ASan: SEGV in `QAccessibleCache::deleteInterface`); with the fix it
+passes.
+
+`cocoa_cell_destroy` is macOS-only and exercises the Cocoa bridge directly.
 
 ## Test status
 
 Against official Qt 6.12.0 and 6.12.1, the cache/item-view tests crash with an
 ASan SEGV in `QAccessibleCache::deleteInterface()`.
 
-Against a feature-matched Qt 6.12.0 build containing both fixes, all five tests
+`table_reentrant_cache` also fails deterministically on the pre-fix QtWidgets:
+ASan reports a SEGV in `QAccessibleCache::deleteInterface()`, and a plain
+release build exits with SIGSEGV. With the fix it passes.
+
+Against a feature-matched Qt 6.12.0 build containing all three fixes, all tests
 pass. A full LabPlot 2.12.80 build against that Qt launches, imports fictional
 CSV data, creates curves, and exports PNG/PDF/SVG.
 
@@ -86,16 +126,16 @@ Detailed reports:
 - `docs/NEW-CRASH-SYMBOLICATION.md`
 - `docs/BUILD-COMPATIBILITY.md`
 - `docs/FINAL-REPORT.md`
+- `COCOA-CRASH.md`
 
 ## Scope and caution
 
-The second patch is based on a real crash and exact symbolication, but no
-minimal upstream Qt-only test has yet been made to fail deterministically on
-the old code. It should be reviewed as a hardening fix for iterator/cache
-mutations across synchronous accessibility callbacks.
+The Cocoa patch is based on the original crash report and a deterministic
+reproducer. The table patch now has a Qt autotest in the submitted changes
+(`tableModelChangeReentrancy`), in addition to the standalone reproducers here.
 
-The patch is provided under the same Qt licensing terms as the modified files.
-The standalone test programs are provided under the MIT license.
+The patches are provided under the same Qt licensing terms as the modified
+files. The standalone test programs are provided under the MIT license.
 
 ## Independent crash report
 
@@ -116,5 +156,7 @@ found through web search.
 
 The changes were uploaded to Qt Gerrit and pass Qt Sanity Review:
 
-- dev: https://codereview.qt-project.org/c/qt/qtbase/+/792071
-- 6.12: https://codereview.qt-project.org/c/qt/qtbase/+/792072
+- table change, dev: https://codereview.qt-project.org/c/qt/qtbase/+/792071
+- table change, 6.12: https://codereview.qt-project.org/c/qt/qtbase/+/792072
+- Cocoa change, dev: https://codereview.qt-project.org/c/qt/qtbase/+/793589
+- Cocoa change, 6.12: https://codereview.qt-project.org/c/qt/qtbase/+/793590

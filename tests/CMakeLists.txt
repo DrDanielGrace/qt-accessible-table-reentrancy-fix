@@ -29,3 +29,13 @@ add_repro(itemview_reentry src/itemview_reentry.cpp)
 
 # Second crash path: QAccessibleTable::modelChange() and QTreeView reset/expand.
 add_repro(treeview_reentry src/treeview_reentry.cpp)
+
+# Deterministic regression test for the re-entrant child cache during
+# QAccessibleTable::modelChange(). Fails on the pre-fix QtWidgets.
+add_repro(table_reentrant_cache table_reentrant_cache.cpp)
+
+# Cocoa-only: destroying/querying a table while accessibility is active used to
+# create elements for cells that already reported row/column -1.
+if(APPLE)
+    add_repro(cocoa_cell_destroy cocoa_cell_destroy.cpp)
+endif()
