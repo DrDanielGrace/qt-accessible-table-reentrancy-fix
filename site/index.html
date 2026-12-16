@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="Three Qt 6.12 accessibility re-entrancy crash fixes — QAccessibleCache, QAccessibleTable::modelChange, and the Cocoa cell-index crash — with reproducers, patches, and Qt Gerrit review status.">
+<title>Qt 6.12 Accessibility Re-entrancy Fixes — Engineering Case Study</title>
+<style>
+  :root {
+    --bg: #070b12;
+    --panel: #0e1522;
+    --panel-2: #131d30;
+    --line: #1e2c44;
+    --text: #e8eef8;
+    --muted: #8ea0bd;
+    --accent: #4ade80;
+    --blue: #60a5fa;
+    --amber: #fbbf24;
+    --red: #f87171;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    line-height: 1.6;
+  }
+  .wrap { max-width: 1020px; margin: 0 auto; padding: 0 20px 80px; }
+  header { padding: 64px 0 32px; }
+  .kicker {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    color: var(--accent);
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    margin-bottom: 10px;
+  }
+  h1 { font-size: 2.2rem; letter-spacing: -0.02em; line-height: 1.2; }
+  header p.lede { color: var(--muted); margin-top: 14px; max-width: 720px; }
+  .cta-row { display: flex; gap: 14px; margin-top: 26px; flex-wrap: wrap; }
+  .btn {
+    display: inline-block;
+    padding: 11px 24px;
+    border-radius: 10px;
+    font-weight: 600;
+    font-size: 0.92rem;
+    text-decoration: none;
+    border: 1px solid var(--line);
+    color: var(--text);
+    background: var(--panel);
+  }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #04120a; }
+  .btn:hover { filter: brightness(1.12); }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 26px;
+    margin-top: 40px;
+  }
+  .card h2 { font-size: 1.25rem; margin-bottom: 8px; }
+  .card .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+  th, td {
+    text-align: left;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+    vertical-align: top;
+  }
+  th {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+    border-bottom: 1px solid var(--line);
+  }
+  tr:last-child td { border-bottom: none; }
+  td a { color: var(--blue); text-decoration: none; }
+  td a:hover { text-decoration: underline; }
+  .state-merged { color: var(--accent); font-weight: 600; }
+  .state-review { color: var(--amber); font-weight: 600; }
+  .mono { font-family: var(--mono); font-size: 0.82rem; }
+
+  .bug h3 { font-size: 1.05rem; color: var(--blue); margin-bottom: 8px; }
+  .bug p { color: var(--muted); font-size: 0.92rem; margin-bottom: 10px; }
+  pre {
+    background: var(--panel-2);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 12px 14px;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    overflow-x: auto;
+    color: var(--text);
+    margin: 8px 0 14px;
+  }
+  pre .cm { color: var(--muted); }
+  a.dl {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--accent);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 3px 10px;
+    margin: 2px 6px 2px 0;
+    text-decoration: none;
+    background: var(--panel-2);
+  }
+  a.dl:hover { border-color: var(--accent); }
+
+  footer {
+    margin-top: 56px;
+    color: var(--muted);
+    font-size: 0.85rem;
+    text-align: center;
+  }
+  footer a { color: var(--blue); text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="kicker">Engineering case study · Qt 6.12 · macOS ARM64</div>
+    <h1>Three accessibility re-entrancy crashes in Qt 6.12 — root-caused, reproduced, and upstreamed</h1>
+    <p class="lede">
+      While debugging a LabPlot 2.12.80 build on macOS ARM64 against Qt 6.12.0,
+      three related accessibility defects were found in Qt's object-destruction
+      and model-change paths. Each was symbolicated to the crashing frame,
+      reproduced deterministically with an AddressSanitizer test program, and
+      packaged as a reviewable patch. One is already merged upstream; two are
+      under review on Qt Gerrit and have passed Qt Sanity Review.
+    </p>
+    <div class="cta-row">
+      <a class="btn btn-primary" href="https://github.com/DrDanielGrace/qt-accessible-table-reentrancy-fix">Repository on GitHub</a>
+      <a class="btn" href="./docs/FINAL-REPORT.md">Full technical report</a>
+      <a class="btn" href="./docs/BUILD-COMPATIBILITY.md">Build compatibility notes</a>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>Patch &amp; Gerrit review status</h2>
+    <p class="sub">All four Gerrit changes carry proper <span class="mono">Change-Id</span> trailers and pass Qt Sanity Review.</p>
+    <table>
+      <thead>
+        <tr>
+          <th>#</th><th>Bug</th><th>Patch</th><th>Branches (dev / 6.12)</th><th>Upstream reference</th><th>State</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>1</td>
+          <td><span class="mono">QAccessibleCache::deleteInterface()</span> — stale iterator &amp; double delete across a synchronous <span class="mono">ObjectDestroyed</span> callback</td>
+          <td><a href="./patches/qt-6.12.0-accessible-cache-reentrancy.patch" download>accessible-cache-reentrancy.patch</a></td>
+          <td class="mono">merged: dev <code>1d3a3038</code> · 6.12 <code>a9807578c4b4</code></td>
+          <td><a href="https://bugreports.qt.io/browse/QTBUG-149629">QTBUG-149629</a></td>
+          <td class="state-merged">Upstream merged</td>
+        </tr>
+        <tr>
+          <td>2</td>
+          <td><span class="mono">QAccessibleTable::modelChange()</span> — re-entrant <span class="mono">childToId</span> insertion invalidates the live iterator</td>
+          <td><a href="./patches/qt-6.12.0-accessible-table-reentrancy.patch" download>accessible-table-reentrancy.patch</a></td>
+          <td class="mono">a11y-modelchange-reentrancy / a11y-modelchange-reentrancy-6.12</td>
+          <td>
+            <a href="https://codereview.qt-project.org/c/qt/qtbase/+/792071">Gerrit 792071</a> (dev)<br>
+            <a href="https://codereview.qt-project.org/c/qt/qtbase/+/792072">Gerrit 792072</a> (6.12)
+          </td>
+          <td class="state-review">Uploaded to Qt Gerrit · passed Sanity Review</td>
+        </tr>
+        <tr>
+          <td>3</td>
+          <td>Cocoa bridge — cell <span class="mono">rowIndex()</span>/<span class="mono">columnIndex()</span> of <code>-1</code> used as an <span class="mono">NSUInteger</span> array subscript</td>
+          <td><a href="./patches/qt-6.12-cocoa-cell-indices.patch" download>cocoa-cell-indices.patch</a></td>
+          <td class="mono">a11y-cocoa-cell-guard / a11y-cocoa-cell-guard-6.12</td>
+          <td>
+            <a href="https://codereview.qt-project.org/c/qt/qtbase/+/793589">Gerrit 793589</a> (dev)<br>
+            <a href="https://codereview.qt-project.org/c/qt/qtbase/+/793590">Gerrit 793590</a> (6.12)
+          </td>
+          <td class="state-review">Uploaded to Qt Gerrit · passed Sanity Review</td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="card bug">
+    <h2>The crash signatures</h2>
+    <h3>1 &amp; 2 — Re-entrancy during ObjectDestroyed / modelChange</h3>
+    <p>
+      Both paths hold an iterator into a live hash across a synchronous
+      accessibility callback. A re-entrant platform call deletes and rehashes
+      the same entries, and the outer loop walks freed state. Symbolicated
+      against the KDE Craft Qt 6.12.0 dSYM:
+    </p>
+    <pre>QAccessibleTable::modelChange(QAccessibleTableModelChangeEvent*)
+    <span class="cm">(itemviews.cpp:696)</span></pre>
+    <h3>3 — Cocoa subscript out of bounds</h3>
+    <p>
+      While a table cell is being destroyed or its model resets,
+      <span class="mono">rowIndex()</span>/<span class="mono">columnIndex()</span>
+      return <code>-1</code>. The Cocoa element used them directly as
+      <span class="mono">NSUInteger</span> subscripts:
+    </p>
+    <pre>*** -[__NSArrayM objectAtIndexedSubscript:]:
+    index 18446744073709551615 beyond bounds [0 .. 55]</pre>
+    <p>
+      <code>18446744073709551615</code> is <code>-1</code> reinterpreted as an
+      unsigned 64-bit integer. The fix skips element creation during
+      <span class="mono">ObjectDestroyed</span>, validates the table and both
+      cell indices, and clamps text-range offsets.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>Downloadable artifacts</h2>
+    <p class="sub">Patches apply cleanly against Qt 6.12.0 sources (unified diffs, <span class="mono">git apply</span>).</p>
+
+    <h3 style="font-size:0.95rem;margin-bottom:8px">Patches</h3>
+    <a class="dl" href="./patches/qt-6.12.0-accessible-cache-reentrancy.patch" download>qt-6.12.0-accessible-cache-reentrancy.patch</a>
+    <a class="dl" href="./patches/qt-6.12.0-accessible-table-reentrancy.patch" download>qt-6.12.0-accessible-table-reentrancy.patch</a>
+    <a class="dl" href="./patches/qt-6.12-cocoa-cell-indices.patch" download>qt-6.12-cocoa-cell-indices.patch</a>
+
+    <h3 style="font-size:0.95rem;margin:18px 0 8px">C++ reproducers (AddressSanitizer)</h3>
+    <a class="dl" href="./tests/cache_reentry.cpp" download>cache_reentry.cpp</a>
+    <a class="dl" href="./tests/itemview_reentry.cpp" download>itemview_reentry.cpp</a>
+    <a class="dl" href="./tests/treeview_reentry.cpp" download>treeview_reentry.cpp</a>
+    <a class="dl" href="./tests/table_reentrant_cache.cpp" download>table_reentrant_cache.cpp</a>
+    <a class="dl" href="./tests/cocoa_cell_destroy.cpp" download>cocoa_cell_destroy.cpp</a>
+    <a class="dl" href="./tests/CMakeLists.txt" download>CMakeLists.txt</a>
+
+    <h3 style="font-size:0.95rem;margin:18px 0 8px">Reports &amp; evidence</h3>
+    <a class="dl" href="./docs/FINAL-REPORT.md">docs/FINAL-REPORT.md</a>
+    <a class="dl" href="./docs/NEW-CRASH-SYMBOLICATION.md">docs/NEW-CRASH-SYMBOLICATION.md</a>
+    <a class="dl" href="./docs/BUILD-COMPATIBILITY.md">docs/BUILD-COMPATIBILITY.md</a>
+  </section>
+
+  <section class="card">
+    <h2>Reproduce locally</h2>
+    <p class="sub">Deterministic AddressSanitizer reproducers — each crashes on the pre-fix QtWidgets and passes with the fix.</p>
+    <pre><span class="cm"># requires Qt 6.12 (qt6-base-dev / KDE Craft / Qt online installer)</span>
+cmake -S tests -B build -G Ninja \
+      -DCMAKE_PREFIX_PATH=/path/to/Qt/6.12.0/macos \
+      -DACCESSIBLE_REPRO_ASAN=ON
+cmake --build build -j
+
+./build/cache_reentry
+./build/itemview_reentry remove
+./build/itemview_reentry reset
+./build/itemview_reentry destroy
+./build/treeview_reentry
+./build/table_reentrant_cache
+./build/cocoa_cell_destroy table   <span class="cm"># macOS only</span>
+./build/cocoa_cell_destroy tree    <span class="cm"># macOS only</span></pre>
+    <p class="sub">
+      On pre-fix Qt 6.12.0/6.12.1 the cache and item-view tests crash with an
+      ASan SEGV inside <span class="mono">QAccessibleCache::deleteInterface()</span>.
+      Against a Qt build containing all three fixes, every test passes and a
+      full LabPlot 2.12.80 build launches, imports CSV data, creates curves,
+      and exports PNG/PDF/SVG.
+    </p>
+  </section>
+
+  <section class="card">
+    <h2>Independent corroboration</h2>
+    <p>
+      A Fedora ABRT report shows the same crash frame in
+      <span class="mono">QAccessibleTable::modelChange(QAccessibleTableModelChangeEvent*)</span>
+      inside <span class="mono">designer-qt6</span> — independent confirmation
+      that this path is crash-prone on other platforms and toolchains:
+      <a href="https://retrace.fedoraproject.org/faf/problems/803892/">retrace.fedoraproject.org/faf/problems/803892</a>.
+      Qt upstream development happens on Gerrit (<span class="mono">codereview.qt-project.org</span>);
+      GitHub is a read-only mirror and does not accept pull requests, which is
+      why the fixes are published as patches plus fork branches.
+    </p>
+  </section>
+
+  <footer>
+    <p>
+      Case study by <a href="https://github.com/DrDanielGrace">Daniel Ayobamidele Grace</a> ·
+      <a href="https://github.com/DrDanielGrace/qt-accessible-table-reentrancy-fix">repository</a><br>
+      <a href="https://creativegrace.tech">creativegrace.tech</a> ·
+      <a href="https://aerospace.creativegrace.tech">aerospace.creativegrace.tech</a>
+    </p>
+  </footer>
+</div>
+</body>
+</html>
