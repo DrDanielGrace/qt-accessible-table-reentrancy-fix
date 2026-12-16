@@ -11,7 +11,7 @@ The rebuilt LabPlot 2.12.80 application is installed at:
 Older test/experimental bundles are preserved under:
 
 ```text
-/Users/dp/Downloads/Old LabPlot Versions/
+<local archive directory>
 ```
 
 It is an arm64 macOS app bundle, signed ad-hoc with the original

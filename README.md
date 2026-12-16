@@ -1,8 +1,16 @@
 # Qt accessibility re-entrancy fixes
 
-This repository publishes two related Qt accessibility correctness fixes found
-while debugging a macOS ARM64 Qt Widgets application (LabPlot 2.12.80) using
-Qt 6.12.0.
+This repository publishes three related Qt accessibility correctness fixes
+found while debugging a macOS ARM64 Qt Widgets application (LabPlot 2.12.80)
+using Qt 6.12.0.
+
+## Patch & Gerrit status
+
+| # | Bug | Patch file | Branches (dev / 6.12) | Upstream reference | State |
+|---|-----|------------|-----------------------|--------------------|-------|
+| 1 | `QAccessibleCache::deleteInterface()` re-entrancy (stale iterator / double delete) | `patches/qt-6.12.0-accessible-cache-reentrancy.patch` | merged upstream (`dev` `1d3a3038`, 6.12 `a9807578c4b4`) | `QTBUG-149629` | **Upstream merged** |
+| 2 | `QAccessibleTable::modelChange()` re-entrant `childToId` corruption | `patches/qt-6.12.0-accessible-table-reentrancy.patch` | `a11y-modelchange-reentrancy` / `a11y-modelchange-reentrancy-6.12` | Gerrit [`792071`](https://codereview.qt-project.org/c/qt/qtbase/+/792071) (dev), [`792072`](https://codereview.qt-project.org/c/qt/qtbase/+/792072) (6.12) | Uploaded to Qt Gerrit, passed Qt Sanity Review |
+| 3 | Cocoa accessibility cell-index crash (`-1` used as `NSUInteger` subscript) | `patches/qt-6.12-cocoa-cell-indices.patch` | `a11y-cocoa-cell-guard` / `a11y-cocoa-cell-guard-6.12` | Gerrit [`793589`](https://codereview.qt-project.org/c/qt/qtbase/+/793589) (dev), [`793590`](https://codereview.qt-project.org/c/qt/qtbase/+/793590) (6.12) | Uploaded to Qt Gerrit, passed Qt Sanity Review |
 
 ## 1. QAccessibleCache deletion re-entrancy
 
@@ -79,8 +87,9 @@ and the GitHub API `/repos/qt/qtbase/pulls` endpoint returns HTTP 404. Qt's
 `CONTRIBUTING.md` states that GitHub pull requests are not accepted and that
 all changes must go through <https://codereview.qt-project.org>.
 
-The fork branches above are ready to be pushed to Gerrit. This repository keeps
-the reviewable patch, reproducers and evidence public in the meantime.
+All four changes have since been uploaded to Qt Gerrit and have passed Qt
+Sanity Review (see the status table and `GERRIT.md`). This repository keeps
+the reviewable patches, reproducers and evidence public.
 
 ## Reproducers
 
