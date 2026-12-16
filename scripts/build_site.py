@@ -32,6 +32,9 @@ def main():
         src = os.path.join(ROOT, name)
         if os.path.isdir(src):
             shutil.copytree(src, os.path.join(OUT, name))
+    site_icons = os.path.join(SITE, "icons")
+    if os.path.isdir(site_icons):
+        shutil.copytree(site_icons, os.path.join(OUT, "icons"))
 
     # Verify every local link target exists and nothing is root-absolute.
     text = open(os.path.join(OUT, "index.html"), encoding="utf-8").read()

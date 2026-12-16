@@ -1,132 +1,211 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="description" content="Three Qt 6.12 accessibility re-entrancy crash fixes — QAccessibleCache, QAccessibleTable::modelChange, and the Cocoa cell-index crash — with reproducers, patches, and Qt Gerrit review status.">
 <title>Qt 6.12 Accessibility Re-entrancy Fixes — Engineering Case Study</title>
+<link rel="icon" href="./icons/cg-mark.svg" type="image/svg+xml">
+<script>
+try { document.documentElement.dataset.theme = localStorage.getItem("cg-theme") || "dark"; } catch (e) { document.documentElement.dataset.theme = "dark"; }
+</script>
 <style>
-  :root {
-    --bg: #070b12;
-    --panel: #0e1522;
-    --panel-2: #131d30;
-    --line: #1e2c44;
-    --text: #e8eef8;
-    --muted: #8ea0bd;
-    --accent: #4ade80;
-    --blue: #60a5fa;
-    --amber: #fbbf24;
-    --red: #f87171;
+  /* Creative Grace Ecosystem Design Tokens v1.0 */
+  :root, :root[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #11151D; --bg-deep: #090B10;
+    --surface: #1A202B; --surface-subtle: #202736; --surface-hover: #283145;
+    --border: #2F3A4F; --border-strong: #475570;
+    --text: #F4F1EB; --text-secondary: #CFD7E7; --text-muted: #9BA7BE;
+    --accent: #93ADFF; --accent-solid: #3557B7; --accent-solid-hover: #4168D6;
+    --accent-soft: rgba(147,173,255,0.13); --accent-border: rgba(147,173,255,0.38);
+    --gold: #FFD466; --gold-soft: rgba(255,212,102,0.13); --gold-border: rgba(255,212,102,0.38);
+    --ok: #3FB96B; --ok-soft: rgba(63,185,107,0.14);
+    --warn: #FFD092; --danger: #F0958A;
+    --glass: rgba(9,11,16,0.78); --glass-line: rgba(147,173,255,0.12);
+    --sheen: inset 0 1px 0 rgba(255,255,255,0.07);
+    --shadow-card: 0 1px 2px rgba(4,6,12,0.35), var(--sheen);
     --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --body-bg: radial-gradient(1100px 480px at 82% -8%, rgba(53,87,183,0.16), transparent 62%),
+               radial-gradient(800px 420px at 8% 4%, rgba(34,59,137,0.11), transparent 60%),
+               var(--bg-deep);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #EDE9DF; --bg-deep: #E2DDD0;
+    --surface: #F5F2EA; --surface-subtle: #E7E2D6; --surface-hover: #DDD7C8;
+    --border: #CBC4B3; --border-strong: #B3AB97;
+    --text: #14171F; --text-secondary: #434B5E; --text-muted: #555F71;
+    --accent: #3557B7; --accent-solid: #3557B7; --accent-solid-hover: #29469B;
+    --accent-soft: rgba(53,87,183,0.10); --accent-border: rgba(53,87,183,0.34);
+    --gold: #B5680C; --gold-soft: rgba(229,152,34,0.15); --gold-border: rgba(229,152,34,0.45);
+    --ok: #17794A; --ok-soft: #E6F5EC;
+    --warn: #92400E; --danger: #B42318;
+    --glass: rgba(237,233,223,0.88); --glass-line: rgba(20,23,31,0.09);
+    --sheen: inset 0 1px 0 rgba(255,255,255,0.85);
+    --shadow-card: 0 1px 3px rgba(20,23,31,0.06), var(--sheen);
+    --body-bg: var(--bg-deep);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    background: var(--bg);
+    background: var(--body-bg);
     color: var(--text);
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
   }
+  button { font-family: inherit; cursor: pointer; }
+  a { color: var(--accent); text-decoration: none; }
+
+  .topbar {
+    position: sticky; top: 0; z-index: 90;
+    height: 60px;
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 16px; padding: 0 20px;
+    background: var(--glass);
+    backdrop-filter: blur(16px) saturate(1.3);
+    -webkit-backdrop-filter: blur(16px) saturate(1.3);
+    border-bottom: 1px solid var(--glass-line);
+  }
+  .tb-brand { display: flex; align-items: center; gap: 10px; color: var(--text); min-width: 0; }
+  .tb-wordmark { font-weight: 600; font-size: 14.5px; letter-spacing: -0.01em; white-space: nowrap; display: flex; align-items: center; gap: 8px; }
+  .tb-pill {
+    font-family: var(--mono); font-size: 9.5px; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--accent); background: var(--accent-soft);
+    border: 1px solid var(--accent-border); border-radius: 999px; padding: 2.5px 8px;
+  }
+  .tb-right { display: flex; align-items: center; gap: 10px; }
+  .tb-link { font-size: 12.5px; color: var(--text-muted); white-space: nowrap; }
+  .tb-link:hover { color: var(--accent); }
+  .tb-menu { position: relative; }
+  .tb-universe-btn {
+    font-size: 12.5px; color: var(--text); padding: 5px 10px;
+    border-radius: 8px; border: none; background: none;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .tb-universe-btn:hover { background: var(--surface-hover); }
+  .tb-menu-pop {
+    position: absolute; right: 0; top: calc(100% + 8px);
+    min-width: 210px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 12px;
+    box-shadow: var(--shadow-card); padding: 6px;
+    display: none; flex-direction: column; z-index: 100;
+  }
+  .tb-menu.open .tb-menu-pop { display: flex; }
+  .tb-menu-pop a {
+    display: flex; justify-content: space-between; gap: 14px;
+    padding: 8px 10px; border-radius: 8px; color: var(--text); font-size: 0.82rem;
+  }
+  .tb-menu-pop a:hover { background: var(--surface-hover); }
+  .tb-menu-pop .host { color: var(--text-muted); font-family: var(--mono); font-size: 0.7rem; }
+  .tb-theme {
+    width: 32px; height: 32px; display: grid; place-items: center;
+    border: 1px solid var(--border); border-radius: 50%;
+    color: var(--text); background: var(--surface);
+  }
+  .tb-theme:hover { border-color: var(--accent-border); color: var(--accent); }
+  @media (max-width: 720px) { .tb-link { display: none; } }
+
   .wrap { max-width: 1020px; margin: 0 auto; padding: 0 20px 80px; }
-  header { padding: 64px 0 32px; }
+  header.hero { padding: 64px 0 32px; }
   .kicker {
-    font-family: var(--mono);
-    font-size: 0.8rem;
-    color: var(--accent);
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    margin-bottom: 10px;
+    font-family: var(--mono); font-size: 0.8rem; color: var(--accent);
+    letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 10px;
   }
   h1 { font-size: 2.2rem; letter-spacing: -0.02em; line-height: 1.2; }
-  header p.lede { color: var(--muted); margin-top: 14px; max-width: 720px; }
+  header p.lede { color: var(--text-muted); margin-top: 14px; max-width: 720px; }
   .cta-row { display: flex; gap: 14px; margin-top: 26px; flex-wrap: wrap; }
   .btn {
-    display: inline-block;
-    padding: 11px 24px;
-    border-radius: 10px;
-    font-weight: 600;
-    font-size: 0.92rem;
-    text-decoration: none;
-    border: 1px solid var(--line);
-    color: var(--text);
-    background: var(--panel);
+    display: inline-block; padding: 11px 24px; border-radius: 10px;
+    font-weight: 600; font-size: 0.92rem; text-decoration: none;
+    border: 1px solid var(--border); color: var(--text); background: var(--surface);
   }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #04120a; }
+  .btn-primary { background: var(--accent-solid); border-color: var(--accent-solid); color: #fff; }
   .btn:hover { filter: brightness(1.12); }
 
   .card {
-    background: var(--panel);
-    border: 1px solid var(--line);
+    background: var(--surface);
+    border: 1px solid var(--border);
     border-radius: 14px;
+    box-shadow: var(--shadow-card);
     padding: 26px;
     margin-top: 40px;
   }
   .card h2 { font-size: 1.25rem; margin-bottom: 8px; }
-  .card .sub { color: var(--muted); font-size: 0.9rem; margin-bottom: 18px; }
+  .card .sub { color: var(--text-muted); font-size: 0.9rem; margin-bottom: 18px; }
 
   table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-  th, td {
-    text-align: left;
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--line);
-    vertical-align: top;
-  }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
   th {
-    font-family: var(--mono);
-    font-size: 0.72rem;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    color: var(--muted);
-    border-bottom: 1px solid var(--line);
+    font-family: var(--mono); font-size: 0.72rem; text-transform: uppercase;
+    letter-spacing: 0.08em; color: var(--text-muted); border-bottom: 1px solid var(--border);
   }
   tr:last-child td { border-bottom: none; }
-  td a { color: var(--blue); text-decoration: none; }
+  td a { color: var(--accent); }
   td a:hover { text-decoration: underline; }
-  .state-merged { color: var(--accent); font-weight: 600; }
-  .state-review { color: var(--amber); font-weight: 600; }
+  .state-merged {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    color: var(--gold); background: var(--gold-soft);
+    border: 1px solid var(--gold-border);
+    font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.06em;
+  }
+  .state-review {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    color: var(--accent); background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    font-family: var(--mono); font-size: 0.72rem; letter-spacing: 0.06em;
+  }
   .mono { font-family: var(--mono); font-size: 0.82rem; }
 
-  .bug h3 { font-size: 1.05rem; color: var(--blue); margin-bottom: 8px; }
-  .bug p { color: var(--muted); font-size: 0.92rem; margin-bottom: 10px; }
+  .bug h3 { font-size: 1.05rem; color: var(--accent); margin-bottom: 8px; }
+  .bug p { color: var(--text-muted); font-size: 0.92rem; margin-bottom: 10px; }
   pre {
-    background: var(--panel-2);
-    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 12px 14px;
-    font-family: var(--mono);
-    font-size: 0.78rem;
-    overflow-x: auto;
-    color: var(--text);
+    font-family: var(--mono); font-size: 0.78rem;
+    overflow-x: auto; color: var(--text);
     margin: 8px 0 14px;
   }
-  pre .cm { color: var(--muted); }
+  pre .cm { color: var(--text-muted); }
   a.dl {
-    display: inline-block;
-    font-family: var(--mono);
-    font-size: 0.78rem;
-    color: var(--accent);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    padding: 3px 10px;
-    margin: 2px 6px 2px 0;
-    text-decoration: none;
-    background: var(--panel-2);
+    display: inline-block; font-family: var(--mono); font-size: 0.78rem;
+    color: var(--accent); border: 1px solid var(--border);
+    border-radius: 6px; padding: 3px 10px; margin: 2px 6px 2px 0;
+    background: var(--surface-subtle);
   }
-  a.dl:hover { border-color: var(--accent); }
+  a.dl:hover { border-color: var(--accent-border); }
 
-  footer {
-    margin-top: 56px;
-    color: var(--muted);
-    font-size: 0.85rem;
-    text-align: center;
-  }
-  footer a { color: var(--blue); text-decoration: none; }
-  footer a:hover { text-decoration: underline; }
+  footer { margin-top: 56px; color: var(--text-muted); font-size: 0.85rem; text-align: center; }
 </style>
 </head>
 <body>
+
+<header class="topbar">
+  <a class="tb-brand" href="../" aria-label="Creative Grace Software">
+    <img src="./icons/cg-mark.svg" alt="" width="28" height="28">
+    <span class="tb-wordmark">Creative Grace <span class="tb-pill">Software · Qt 6.12</span></span>
+  </a>
+  <div class="tb-right">
+    <a class="tb-link" href="../">Software Hub</a>
+    <div class="tb-menu" id="universe-menu">
+      <button id="universe-btn" class="tb-universe-btn" type="button" aria-haspopup="true" aria-expanded="false">Universe ▾</button>
+      <div class="tb-menu-pop" role="menu">
+        <a href="https://creativegrace.tech"><span>Creative Grace</span><span class="host">creativegrace.tech</span></a>
+        <a href="https://aerospace.creativegrace.tech"><span>Aerospace</span><span class="host">aerospace</span></a>
+        <a href="https://game.creativegrace.tech"><span>Game Lab</span><span class="host">game</span></a>
+        <a href="https://software.creativegrace.tech"><span>Software</span><span class="host">software</span></a>
+        <a href="https://promise.creativegrace.tech"><span>Promise Grace</span><span class="host">promise</span></a>
+      </div>
+    </div>
+    <button id="theme-btn" class="tb-theme" type="button" aria-label="Toggle theme"></button>
+  </div>
+</header>
+
 <div class="wrap">
 
-  <header>
+  <header class="hero">
     <div class="kicker">Engineering case study · Qt 6.12 · macOS ARM64</div>
     <h1>Three accessibility re-entrancy crashes in Qt 6.12 — root-caused, reproduced, and upstreamed</h1>
     <p class="lede">
@@ -160,7 +239,7 @@
           <td><a href="./patches/qt-6.12.0-accessible-cache-reentrancy.patch" download>accessible-cache-reentrancy.patch</a></td>
           <td class="mono">merged: dev <code>1d3a3038</code> · 6.12 <code>a9807578c4b4</code></td>
           <td><a href="https://bugreports.qt.io/browse/QTBUG-149629">QTBUG-149629</a></td>
-          <td class="state-merged">Upstream merged</td>
+          <td><span class="state-merged">Upstream merged</span></td>
         </tr>
         <tr>
           <td>2</td>
@@ -171,7 +250,7 @@
             <a href="https://codereview.qt-project.org/c/qt/qtbase/+/792071">Gerrit 792071</a> (dev)<br>
             <a href="https://codereview.qt-project.org/c/qt/qtbase/+/792072">Gerrit 792072</a> (6.12)
           </td>
-          <td class="state-review">Uploaded to Qt Gerrit · passed Sanity Review</td>
+          <td><span class="state-review">In review · Sanity passed</span></td>
         </tr>
         <tr>
           <td>3</td>
@@ -182,7 +261,7 @@
             <a href="https://codereview.qt-project.org/c/qt/qtbase/+/793589">Gerrit 793589</a> (dev)<br>
             <a href="https://codereview.qt-project.org/c/qt/qtbase/+/793590">Gerrit 793590</a> (6.12)
           </td>
-          <td class="state-review">Uploaded to Qt Gerrit · passed Sanity Review</td>
+          <td><span class="state-review">In review · Sanity passed</span></td>
         </tr>
       </tbody>
     </table>
@@ -284,9 +363,44 @@ cmake --build build -j
       Case study by <a href="https://github.com/DrDanielGrace">Daniel Ayobamidele Grace</a> ·
       <a href="https://github.com/DrDanielGrace/qt-accessible-table-reentrancy-fix">repository</a><br>
       <a href="https://creativegrace.tech">creativegrace.tech</a> ·
+      <a href="https://software.creativegrace.tech">software.creativegrace.tech</a> ·
       <a href="https://aerospace.creativegrace.tech">aerospace.creativegrace.tech</a>
     </p>
   </footer>
 </div>
+
+<script>
+(function () {
+  var SUN = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+  var MOON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+  var btn = document.getElementById("theme-btn");
+  var paint = function () {
+    btn.innerHTML = document.documentElement.dataset.theme === "light" ? MOON : SUN;
+  };
+  paint();
+  btn.addEventListener("click", function () {
+    var next = document.documentElement.dataset.theme === "light" ? "dark" : "light";
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem("cg-theme", next);
+      var host = location.hostname;
+      var domain = host === "creativegrace.tech" || host.endsWith(".creativegrace.tech")
+        ? "; Domain=.creativegrace.tech; Secure" : "";
+      document.cookie = "cg-theme=" + next + "; Path=/; Max-Age=31536000; SameSite=Lax" + domain;
+    } catch (e) {}
+    paint();
+  });
+  var menu = document.getElementById("universe-menu");
+  var menuBtn = document.getElementById("universe-btn");
+  menuBtn.addEventListener("click", function (e) {
+    e.stopPropagation();
+    menu.classList.toggle("open");
+    menuBtn.setAttribute("aria-expanded", String(menu.classList.contains("open")));
+  });
+  document.addEventListener("click", function (e) {
+    if (!menu.contains(e.target)) menu.classList.remove("open");
+  });
+})();
+</script>
 </body>
 </html>
