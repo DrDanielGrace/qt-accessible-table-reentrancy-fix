@@ -105,6 +105,8 @@ try { document.documentElement.dataset.theme = localStorage.getItem("cg-theme") 
   }
   .tb-theme:hover { border-color: var(--accent-border); color: var(--accent); }
   @media (max-width: 720px) { .tb-link { display: none; } }
+  @media (max-width: 560px) { .topbar { padding: 0 12px; height: 56px; } .tb-brand-name { display: none; } .tb-right { gap: 6px; } }
+
 
   .wrap { max-width: 1020px; margin: 0 auto; padding: 0 20px 80px; }
   header.hero { padding: 64px 0 32px; }
@@ -185,7 +187,7 @@ try { document.documentElement.dataset.theme = localStorage.getItem("cg-theme") 
 <header class="topbar">
   <a class="tb-brand" href="../" aria-label="Creative Grace Software">
     <img src="./icons/cg-mark.svg" alt="" width="28" height="28">
-    <span class="tb-wordmark">Creative Grace <span class="tb-pill">Software · Qt 6.12</span></span>
+    <span class="tb-wordmark"><span class="tb-brand-name">Creative Grace</span> <span class="tb-pill">Qt 6.12</span></span>
   </a>
   <div class="tb-right">
     <a class="tb-link" href="../">Software Hub</a>
