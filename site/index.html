@@ -208,16 +208,8 @@ try { document.documentElement.dataset.theme = localStorage.getItem("cg-theme") 
 <div class="wrap">
 
   <header class="hero">
-    <div class="kicker">Engineering case study · Qt 6.12 · macOS ARM64</div>
-    <h1>Three accessibility re-entrancy crashes in Qt 6.12 — root-caused, reproduced, and upstreamed</h1>
-    <p class="lede">
-      While debugging a LabPlot 2.12.80 build on macOS ARM64 against Qt 6.12.0,
-      three related accessibility defects were found in Qt's object-destruction
-      and model-change paths. Each was symbolicated to the crashing frame,
-      reproduced deterministically with an AddressSanitizer test program, and
-      packaged as a reviewable patch. One is already merged upstream; two are
-      under review on Qt Gerrit and have passed Qt Sanity Review.
-    </p>
+    <h1>Qt 6.12 Accessibility Fixes</h1>
+      <p class="lede">Three macOS ARM64 crash fixes from LabPlot with ASan reproducers.</p>
     <div class="cta-row">
       <a class="btn btn-primary" href="https://github.com/DrDanielGrace/qt-accessible-table-reentrancy-fix">Repository on GitHub</a>
       <a class="btn" href="./docs/FINAL-REPORT.md">Full technical report</a>
