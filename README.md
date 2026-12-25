@@ -169,3 +169,11 @@ The changes were uploaded to Qt Gerrit and pass Qt Sanity Review:
 - table change, 6.12: https://codereview.qt-project.org/c/qt/qtbase/+/792072
 - Cocoa change, dev: https://codereview.qt-project.org/c/qt/qtbase/+/793589
 - Cocoa change, 6.12: https://codereview.qt-project.org/c/qt/qtbase/+/793590
+
+## License
+
+The original standalone test programs, reproducers, scripts and documentation in
+this repository are provided under the MIT license. See [LICENSE](LICENSE).
+
+The patch files under `patches/` modify Qt source files and are provided under
+the same license terms as the Qt files they modify, not under MIT.
