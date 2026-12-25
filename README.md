@@ -1,5 +1,7 @@
 # Qt accessibility re-entrancy fixes
 
+![OSS Club · Winter ’27](./oss-club-light.svg)
+
 This repository publishes three related Qt accessibility correctness fixes
 found while debugging a macOS ARM64 Qt Widgets application (LabPlot 2.12.80)
 using Qt 6.12.0.
